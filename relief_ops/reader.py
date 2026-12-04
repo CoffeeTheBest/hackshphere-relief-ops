@@ -37,12 +37,65 @@ OPENAI_BASE_URL = os.environ.get(
     else "https://api.openai.com/v1/chat/completions",
 )
 
+MODEL_CATALOG: list[dict[str, str]] = [
+    {
+        "id": "auto",
+        "provider": "auto",
+        "label": "Auto (Groq -> Gemini Fallback)",
+        "justification": "Uses openai/gpt-oss-20b first for speed/JSON accuracy; auto-fails over to gemini-3.5-flash-lite.",
+    },
+    {
+        "id": "openai/gpt-oss-20b",
+        "provider": "openai",
+        "label": "GPT-OSS 20B (Groq)",
+        "justification": "Low-reasoning mode: 100% valid structured JSON and low token usage (~5.7s).",
+    },
+    {
+        "id": "gemini-3.5-flash-lite",
+        "provider": "gemini",
+        "label": "Gemini 3.5 Flash-Lite",
+        "justification": "Ultra-fast Google small model for low-latency extraction and fallback.",
+    },
+    {
+        "id": "qwen/qwen3.8-27b",
+        "provider": "openai",
+        "label": "Qwen 3.8 27B (Groq)",
+        "justification": "Strong multilingual & Roman Urdu comprehension.",
+    },
+    {
+        "id": "allam-2-7b",
+        "provider": "openai",
+        "label": "ALLaM 2 7B (Groq)",
+        "justification": "Lightweight 7B model for minimal parameter footprint.",
+    },
+    {
+        "id": "openai/gpt-oss-120b",
+        "provider": "openai",
+        "label": "GPT-OSS 120B (Groq)",
+        "justification": "High-capacity reasoning model for dense unseen constraints.",
+    },
+]
+
 
 def resolve_provider_chain(explicit_model: str = "") -> list[tuple[str, str]]:
     """Return ordered list of (provider, model_name) pairs: primary first, then fallbacks."""
+    if explicit_model == "auto":
+        explicit_model = ""
     gemini_key = os.environ.get("GEMINI_API_KEY", "") or GEMINI_API_KEY
     openai_key = os.environ.get("OPENAI_API_KEY", "") or os.environ.get("GROQ_API_KEY", "") or OPENAI_API_KEY
     explicit_provider = os.environ.get("HACKSPHERE_PROVIDER", "").lower().strip()
+
+    # If user explicitly selected a specific model from the catalog, put it first (with fallback!)
+    if explicit_model and not explicit_provider:
+        catalog_entry = next((m for m in MODEL_CATALOG if m["id"] == explicit_model), None)
+        if catalog_entry and catalog_entry["provider"] in ("openai", "gemini"):
+            primary_p = catalog_entry["provider"]
+            chain: list[tuple[str, str]] = [(primary_p, explicit_model)]
+            if primary_p == "openai" and gemini_key:
+                chain.append(("gemini", "gemini-3.5-flash-lite"))
+            elif primary_p == "gemini" and openai_key:
+                chain.append(("openai", "openai/gpt-oss-20b"))
+            return chain
 
     if explicit_provider:
         model = explicit_model or os.environ.get("HACKSPHERE_MODEL", "")

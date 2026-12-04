@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .pipeline import process_text
+from .reader import MODEL_CATALOG
 from .storage import DEFAULT_STATE_PATH, format_export_text, load_state, save_state
 from .models import SystemState
 
@@ -26,6 +27,12 @@ app.add_middleware(
 class RunRequest(BaseModel):
     text: str
     reset: bool = False
+    model: str = "auto"
+
+
+@app.get("/api/models")
+def get_models() -> list[dict[str, str]]:
+    return MODEL_CATALOG
 
 
 @app.get("/api/state")
@@ -37,7 +44,7 @@ def get_state() -> SystemState:
 def run_messages(req: RunRequest) -> SystemState:
     if not req.text.strip():
         raise HTTPException(status_code=400, detail="Message text cannot be empty.")
-    return process_text(raw_text=req.text, reset=req.reset)
+    return process_text(raw_text=req.text, reset=req.reset, model_name=req.model)
 
 
 @app.post("/api/reset")

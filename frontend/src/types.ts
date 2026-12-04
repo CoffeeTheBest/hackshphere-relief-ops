@@ -1,3 +1,10 @@
+export interface ModelOption {
+  id: string
+  provider: string
+  label: string
+  justification: string
+}
+
 export interface TraceCall {
   call_number: number
   run_id: string

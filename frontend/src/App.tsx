@@ -1,13 +1,15 @@
 import React, { useEffect, useState } from 'react'
 import {
+  Activity,
   AlertTriangle,
   Building2,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Cpu,
   Download,
   FileUp,
   HeartPulse,
+  LayoutGrid,
   RefreshCw,
   RotateCcw,
   Send,
@@ -18,34 +20,53 @@ import {
   Utensils,
   Wallet,
 } from 'lucide-react'
-import type { SystemState, TraceCall } from './types'
+import type { ModelOption, SystemState, TraceCall } from './types'
 
-function fmtNum(v: unknown): string {
+type MainTab = 'plan' | 'ingest' | 'flags' | 'trace'
+type PlanArea = 'shelter' | 'food' | 'transport' | 'medical' | 'budget' | 'shifts'
+
+const AREA_META: Array<{ id: PlanArea; label: string; icon: React.ReactNode }> = [
+  { id: 'shelter', label: 'Shelter', icon: <Building2 size={14} /> },
+  { id: 'food', label: 'Food', icon: <Utensils size={14} /> },
+  { id: 'transport', label: 'Transport', icon: <Truck size={14} /> },
+  { id: 'medical', label: 'Medical', icon: <HeartPulse size={14} /> },
+  { id: 'budget', label: 'Budget', icon: <Wallet size={14} /> },
+  { id: 'shifts', label: 'Shifts', icon: <Users size={14} /> },
+]
+
+function fmt(v: unknown): string {
   if (typeof v === 'number' && !Number.isNaN(v)) return v.toLocaleString()
   return String(v ?? '—')
 }
 
 export default function App() {
   const [state, setState] = useState<SystemState | null>(null)
+  const [models, setModels] = useState<ModelOption[]>([])
+  const [selectedModel, setSelectedModel] = useState('auto')
+  const [activeTab, setActiveTab] = useState<MainTab>('plan')
+  const [activeArea, setActiveArea] = useState<PlanArea>('shelter')
+  const [flagFilter, setFlagFilter] = useState<'all' | 'rejected' | 'stale' | 'irrelevant'>('all')
   const [inputText, setInputText] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [traceOpen, setTraceOpen] = useState(true)
   const [expandedCalls, setExpandedCalls] = useState<Record<number, boolean>>({})
 
-  async function fetchState() {
+  async function loadAll() {
     try {
-      const res = await fetch('/api/state')
-      if (res.ok) {
-        setState(await res.json())
+      const [sRes, mRes] = await Promise.all([fetch('/api/state'), fetch('/api/models')])
+      if (sRes.ok) {
+        const s: SystemState = await sRes.json()
+        setState(s)
+        if (s.messages.length === 0) setActiveTab('ingest')
       }
+      if (mRes.ok) setModels(await mRes.json())
     } catch {
       // ignore initial offline poll
     }
   }
 
   useEffect(() => {
-    fetchState()
+    loadAll()
   }, [])
 
   async function runMessages(reset: boolean) {
@@ -56,15 +77,13 @@ export default function App() {
       const res = await fetch('/api/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: inputText, reset }),
+        body: JSON.stringify({ text: inputText, reset, model: selectedModel }),
       })
-      if (!res.ok) {
-        const msg = await res.text()
-        throw new Error(msg || `HTTP ${res.status}`)
-      }
+      if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`)
       const next: SystemState = await res.json()
       setState(next)
       setInputText('')
+      setActiveTab('plan')
     } catch (err: any) {
       setError(err?.message || 'Failed to process messages')
     } finally {
@@ -76,7 +95,10 @@ export default function App() {
     setLoading(true)
     try {
       const res = await fetch('/api/reset', { method: 'POST' })
-      if (res.ok) setState(await res.json())
+      if (res.ok) {
+        setState(await res.json())
+        setActiveTab('ingest')
+      }
     } finally {
       setLoading(false)
     }
@@ -92,487 +114,449 @@ export default function App() {
     reader.readAsText(file)
   }
 
-  function toggleCall(callNum: number) {
-    setExpandedCalls((prev) => ({ ...prev, [callNum]: !prev[callNum] }))
-  }
-
   const plan = state?.plan
   const hasData = (state?.messages?.length ?? 0) > 0
-  const rejectedCount =
-    state?.flagged_messages?.filter((m) => m.status === 'rejected').length ?? 0
+  const flagged = state?.flagged_messages ?? []
+  const rejectedCount = flagged.filter((f) => f.status === 'rejected').length
+  const currentModelInfo = models.find((m) => m.id === selectedModel)
+
+  const areaDecisions = plan?.decisions.filter((d) => d.area === activeArea) ?? []
+  const areaCustom = plan?.custom_constraints.filter((c) => c.area === activeArea) ?? []
+
+  const filteredFlags =
+    flagFilter === 'all' ? flagged : flagged.filter((f) => f.status === flagFilter)
 
   return (
-    <div className="cmd-container">
-      {/* Header Command Bar */}
-      <header className="cmd-header">
+    <div className="shell">
+      {/* Minimalist Top Bar */}
+      <header className="topbar">
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700, letterSpacing: '-0.02em' }}>
-              HackShpere Relief Command Center
+            <div className="pulse-dot" />
+            <h1 style={{ margin: 0, fontSize: 19, fontWeight: 700, letterSpacing: '-0.02em', color: '#fff' }}>
+              HackShpere Relief Ops
             </h1>
-            <span className="badge badge-emerald">
-              <CheckCircle2 size={13} />
+            <span className="badge badge-purple">
               {hasData ? 'PLAN VALID' : 'READY'}
             </span>
             {rejectedCount > 0 && (
-              <span className="badge badge-rose">
-                <ShieldAlert size={13} />
-                {rejectedCount} Trap/Rule Violation{rejectedCount > 1 ? 's' : ''} Blocked
+              <span className="badge badge-danger">
+                <ShieldAlert size={12} /> {rejectedCount} Trap Blocked
               </span>
             )}
           </div>
-          <div style={{ marginTop: 6, fontSize: 13, color: 'var(--text-secondary)' }}>
+          <div style={{ marginTop: 5, fontSize: 12.5, color: 'var(--text-sub)' }}>
             {hasData
-              ? `${plan?.operation_days ?? 5}-Day Operation (${plan?.date_range || 'Active'}) • ${state?.messages.length} Messages Ingested • ${state?.accepted_fact_ids.length} Accepted`
-              : 'Load a message pack file or paste messages below to generate the 5-day relief plan.'}
+              ? `${plan?.operation_days ?? 5}-Day Plan (${plan?.date_range || 'Active'}) • ${state?.accepted_fact_ids.length}/${state?.messages.length} Messages Active`
+              : 'Ingest a message pack to generate the 5-day relief plan.'}
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <div
-            style={{
-              background: 'var(--bg-base)',
-              border: '1px solid var(--border)',
-              borderRadius: 10,
-              padding: '6px 14px',
-              textAlign: 'right',
-            }}
-          >
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-              Total Tokens (API Reported)
-            </div>
-            <div style={{ fontSize: 17, fontWeight: 700, color: '#38bdf8', fontVariantNumeric: 'tabular-nums' }}>
-              {fmtNum(state?.total_tokens_all_runs ?? 0)}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ padding: '5px 12px', borderRadius: 9, background: '#000', border: '1px solid var(--border)', textAlign: 'right' }}>
+            <div style={{ fontSize: 10, color: 'var(--text-dim)', textTransform: 'uppercase' }}>Total Tokens</div>
+            <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--purple-bright)', fontFamily: 'JetBrains Mono, monospace' }}>
+              {fmt(state?.total_tokens_all_runs ?? 0)}
             </div>
           </div>
-
-          <button className="btn" onClick={fetchState} title="Refresh state from CLI runs">
-            <RefreshCw size={14} /> Refresh
+          <button className="btn" onClick={loadAll} title="Sync state from CLI">
+            <RefreshCw size={14} />
           </button>
-          <a href="/api/export" download="plan_and_trace.txt" className="btn btn-primary" style={{ textDecoration: 'none' }}>
-            <Download size={14} /> Export Plan & Trace
+          <a href="/api/export" download="plan_and_trace.txt" className="btn btn-white" style={{ textDecoration: 'none' }}>
+            <Download size={14} /> Export
           </a>
-          <button className="btn btn-danger" onClick={handleReset} disabled={loading}>
-            <RotateCcw size={14} /> Reset
+          <button className="btn" onClick={handleReset} disabled={loading} title="Reset state">
+            <RotateCcw size={14} />
           </button>
         </div>
       </header>
 
-      {/* Message Ingestion & Live Update Console */}
-      <section className="cmd-card" style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Terminal size={16} color="#38bdf8" />
-            <strong style={{ fontSize: 14 }}>Message Pack & Live Update Console</strong>
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              Same pipeline as <code>./run.sh &lt;file&gt;</code>
-            </span>
-          </div>
-          <label className="btn" style={{ padding: '5px 11px', fontSize: 12 }}>
-            <FileUp size={13} /> Load .txt File
-            <input type="file" accept=".txt,.text" onChange={handleFileUpload} style={{ display: 'none' }} />
-          </label>
-        </div>
+      {/* Primary Navigation Tabs (One View at a Time) */}
+      <nav className="nav-tabs">
+        <button className={`nav-tab ${activeTab === 'plan' ? 'active' : ''}`} onClick={() => setActiveTab('plan')}>
+          <LayoutGrid size={14} /> Plan
+        </button>
+        <button className={`nav-tab ${activeTab === 'ingest' ? 'active' : ''}`} onClick={() => setActiveTab('ingest')}>
+          <Terminal size={14} /> Ingest
+        </button>
+        <button className={`nav-tab ${activeTab === 'flags' ? 'active' : ''}`} onClick={() => setActiveTab('flags')}>
+          <AlertTriangle size={14} /> Flags
+          {flagged.length > 0 && <span className="badge badge-purple" style={{ padding: '1px 7px' }}>{flagged.length}</span>}
+        </button>
+        <button className={`nav-tab ${activeTab === 'trace' ? 'active' : ''}`} onClick={() => setActiveTab('trace')}>
+          <Activity size={14} /> Trace
+          {(state?.trace.length ?? 0) > 0 && (
+            <span className="badge badge-muted" style={{ padding: '1px 7px' }}>{state?.trace.length}</span>
+          )}
+        </button>
+      </nav>
 
-        <textarea
-          className="textarea-cmd"
-          placeholder="Paste a full message pack (for Initial Run) or a single live message (for Live Update)..."
-          value={inputText}
-          onChange={(e) => setInputText(e.target.value)}
-        />
+      {/* TAB 1: PLAN (One Area at a Time + Matching Provenance) */}
+      {activeTab === 'plan' && (
+        <div key="tab-plan" className="anim-enter">
+          {!hasData || !plan ? (
+            <div className="panel" style={{ textAlign: 'center', padding: 48 }}>
+              <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>No active relief plan yet</div>
+              <div style={{ fontSize: 13, color: 'var(--text-sub)', marginBottom: 18 }}>
+                Switch to Ingest to load a message pack or run <code>./run.sh &lt;file&gt;</code> in your terminal.
+              </div>
+              <button className="btn btn-purple" onClick={() => setActiveTab('ingest')}>
+                <Terminal size={14} /> Go to Ingest
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Compact KPI Strip */}
+              <div className="kpi-strip">
+                <div className="kpi-tile">
+                  <div className="kpi-label">Families Resolved</div>
+                  <div className="kpi-value">{fmt(plan.shelter.families_resolved)}</div>
+                </div>
+                <div className="kpi-tile">
+                  <div className="kpi-label">{plan.operation_days}-Day Ration</div>
+                  <div className="kpi-value">{fmt(plan.food.total_ration_kg)} kg</div>
+                </div>
+                <div className="kpi-tile">
+                  <div className="kpi-label">Planned Spend</div>
+                  <div className="kpi-value">Rs {fmt(plan.budget.total_planned_spend_rs)}</div>
+                </div>
+                <div className="kpi-tile">
+                  <div className="kpi-label">Volunteers / Day</div>
+                  <div className="kpi-value">
+                    {fmt(plan.shifts.volunteers_confirmed)} / {fmt(plan.shifts.volunteers_required_per_day)}
+                  </div>
+                </div>
+              </div>
 
-        {error && (
-          <div style={{ marginTop: 8, color: '#fb7185', fontSize: 13 }}>
-            Error: {error}
-          </div>
-        )}
+              {/* 6-Area Pill Selector */}
+              <div className="area-pills">
+                {AREA_META.map((a) => (
+                  <button
+                    key={a.id}
+                    className={`area-pill ${activeArea === a.id ? 'active' : ''}`}
+                    onClick={() => setActiveArea(a.id)}
+                  >
+                    {a.icon} {a.label}
+                  </button>
+                ))}
+              </div>
 
-        <div style={{ display: 'flex', gap: 10, marginTop: 10, flexWrap: 'wrap' }}>
-          <button
-            className="btn btn-primary"
-            disabled={loading || !inputText.trim()}
-            onClick={() => runMessages(true)}
-          >
-            <Send size={14} /> {loading ? 'Processing...' : 'Run Initial Pack (Reset)'}
-          </button>
-          <button
-            className="btn btn-emerald"
-            disabled={loading || !inputText.trim() || !hasData}
-            onClick={() => runMessages(false)}
-          >
-            <Send size={14} /> {loading ? 'Updating...' : 'Send Live Update'}
-          </button>
-        </div>
-      </section>
+              {/* Focused Single-Area Card + Matching Provenance */}
+              <div key={activeArea} className="panel anim-enter">
+                {activeArea === 'shelter' && (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                      <h2 style={{ margin: 0, fontSize: 17 }}>Shelter & Camp Allocation</h2>
+                      <span className="badge badge-purple">Cap: {fmt(plan.shelter.total_camp_capacity)} people</span>
+                    </div>
+                    <div className="stat-row"><span className="stat-label">Resolved Families</span><span className="stat-val">{fmt(plan.shelter.families_resolved)}</span></div>
+                    <div className="stat-row"><span className="stat-label">Total Displaced People</span><span className="stat-val">{fmt(plan.shelter.total_people)}</span></div>
+                    <div className="stat-row"><span className="stat-label">Women & Children Separate ({plan.shelter.women_children_pct}%)</span><span className="stat-val">{fmt(plan.shelter.women_children_people)}</span></div>
+                    <div className="stat-row"><span className="stat-label">Bedding Kits Cost</span><span className="stat-val">Rs {fmt(plan.shelter.bedding_total_rs)}</span></div>
+                    {Array.isArray(plan.shelter.camps) && plan.shelter.camps.length > 0 && (
+                      <div style={{ marginTop: 16 }}>
+                        <div className="kpi-label" style={{ marginBottom: 8 }}>Camp Breakdown</div>
+                        {plan.shelter.camps.map((c: any) => (
+                          <div key={c.name} className="stat-row">
+                            <span className="stat-label">{c.name}</span>
+                            <span className="stat-val">{c.assigned_people} / {c.capacity_people} (W&C: {c.women_children_separate_section})</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
 
-      {/* 6-Area Relief Plan Grid */}
-      {hasData && plan && (
-        <>
-          <div className="grid-6" style={{ marginBottom: 20 }}>
-            {/* 1. SHELTER */}
-            <div className="cmd-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                <span className="badge badge-cyan"><Building2 size={13} /> SHELTER</span>
-                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  Cap: {fmtNum(plan.shelter.total_camp_capacity)} people
-                </span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Resolved Families</span>
-                <span className="stat-val">{fmtNum(plan.shelter.families_resolved)}</span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Total People</span>
-                <span className="stat-val">{fmtNum(plan.shelter.total_people)}</span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Women & Children ({plan.shelter.women_children_pct}%)</span>
-                <span className="stat-val">{fmtNum(plan.shelter.women_children_people)} (separate)</span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Bedding Kits Cost</span>
-                <span className="stat-val">Rs {fmtNum(plan.shelter.bedding_total_rs)}</span>
-              </div>
-              {Array.isArray(plan.shelter.camps) && plan.shelter.camps.length > 0 && (
-                <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 6 }}>CAMP ALLOCATION</div>
-                  {plan.shelter.camps.map((c: any) => (
-                    <div key={c.name} style={{ fontSize: 12, display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                      <span>{c.name}</span>
-                      <span style={{ color: '#22d3ee', fontWeight: 600 }}>
-                        {c.assigned_people}/{c.capacity_people} (W&C: {c.women_children_separate_section})
+                {activeArea === 'food' && (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                      <h2 style={{ margin: 0, fontSize: 17 }}>Food & Rations</h2>
+                      <span className="badge badge-purple">{plan.food.delivery_free ? 'Free Delivery' : 'Standard'}</span>
+                    </div>
+                    <div className="stat-row"><span className="stat-label">Ration / Family / Day</span><span className="stat-val">{fmt(plan.food.ration_kg_per_family_per_day)} kg</span></div>
+                    <div className="stat-row"><span className="stat-label">Daily Total Ration</span><span className="stat-val">{fmt(plan.food.daily_ration_kg)} kg</span></div>
+                    <div className="stat-row"><span className="stat-label">{plan.operation_days}-Day Total Ration</span><span className="stat-val">{fmt(plan.food.total_ration_kg)} kg</span></div>
+                    <div className="stat-row"><span className="stat-label">Active Rate ({plan.food.active_price_source || '—'})</span><span className="stat-val">Rs {fmt(plan.food.active_price_per_kg_rs)} / kg</span></div>
+                    <div className="stat-row"><span className="stat-label">Total Food Cost</span><span className="stat-val">Rs {fmt(plan.food.total_food_cost_rs)}</span></div>
+                  </>
+                )}
+
+                {activeArea === 'transport' && (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                      <h2 style={{ margin: 0, fontSize: 17 }}>Transport & Routing</h2>
+                      <span className="badge badge-purple">
+                        {plan.transport.pickup_only_locations?.length ? 'Road Restriction Active' : 'Routes Open'}
                       </span>
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
+                    <div className="stat-row"><span className="stat-label">Truck Trips (Main Route)</span><span className="stat-val">{fmt(plan.transport.truck_trips)} ({fmt(plan.transport.cargo_to_trucks_kg)} kg)</span></div>
+                    <div className="stat-row"><span className="stat-label">4x4 Pickup Trips (Restricted)</span><span className="stat-val">{fmt(plan.transport.pickup_trips)} ({fmt(plan.transport.cargo_to_pickup_kg)} kg)</span></div>
+                    <div className="stat-row"><span className="stat-label">Cold-Box + Generator Van Trips</span><span className="stat-val">{fmt(plan.transport.cold_van_trips)}</span></div>
+                    <div className="stat-row"><span className="stat-label">Total Transport Cost</span><span className="stat-val">Rs {fmt(plan.transport.total_transport_cost_rs)}</span></div>
+                    {plan.transport.pickup_only_locations?.length > 0 && (
+                      <div style={{ marginTop: 12, padding: '8px 12px', borderRadius: 8, background: 'var(--purple-tint)', border: '1px solid var(--purple-border)', fontSize: 13 }}>
+                        Pickup-only access enforced for: <strong>{plan.transport.pickup_only_locations.join(', ')}</strong>
+                      </div>
+                    )}
+                  </>
+                )}
 
-            {/* 2. FOOD */}
-            <div className="cmd-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                <span className="badge badge-emerald"><Utensils size={13} /> FOOD</span>
-                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  {plan.food.delivery_free ? 'Free Delivery' : 'Standard Delivery'}
-                </span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Ration / Family / Day</span>
-                <span className="stat-val">{fmtNum(plan.food.ration_kg_per_family_per_day)} kg</span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Daily Total Ration</span>
-                <span className="stat-val">{fmtNum(plan.food.daily_ration_kg)} kg</span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">{plan.operation_days}-Day Total Ration</span>
-                <span className="stat-val" style={{ color: '#34d399' }}>{fmtNum(plan.food.total_ration_kg)} kg</span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Active Rate ({plan.food.active_price_source || '—'})</span>
-                <span className="stat-val">Rs {fmtNum(plan.food.active_price_per_kg_rs)} / kg</span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Total Food Cost</span>
-                <span className="stat-val">Rs {fmtNum(plan.food.total_food_cost_rs)}</span>
-              </div>
-            </div>
+                {activeArea === 'medical' && (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                      <h2 style={{ margin: 0, fontSize: 17 }}>Medical & Cold Chain</h2>
+                      <span className="badge badge-purple">{plan.medical.cold_chain_required ? 'Powered Cold Chain' : 'Standard'}</span>
+                    </div>
+                    <div className="stat-row"><span className="stat-label">Medicine Packs Needed</span><span className="stat-val">{fmt(plan.medical.medicine_packs_needed)}</span></div>
+                    <div className="stat-row"><span className="stat-label">Total Medical Cost</span><span className="stat-val">Rs {fmt(plan.medical.total_medical_cost_rs)}</span></div>
+                    <div className="stat-row"><span className="stat-label">Doctor Coverage</span><span className="stat-val">{plan.medical.doctor_name || 'Doctor'} (until {plan.medical.doctor_until_hour ?? '—'}:00)</span></div>
+                    <div className="stat-row"><span className="stat-label">Assigned Cold-Chain Vehicle</span><span className="stat-val">{plan.medical.assigned_cold_vehicle}</span></div>
+                  </>
+                )}
 
-            {/* 3. TRANSPORT */}
-            <div className="cmd-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                <span className="badge badge-amber"><Truck size={13} /> TRANSPORT</span>
-                {Array.isArray(plan.transport.pickup_only_locations) && plan.transport.pickup_only_locations.length > 0 && (
-                  <span style={{ fontSize: 11, color: '#fbbf24' }}>Road Restriction Active</span>
+                {activeArea === 'budget' && (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                      <h2 style={{ margin: 0, fontSize: 17 }}>Budget & Isolated Donor Pools</h2>
+                      <span className="badge badge-purple">No Cross-Pool Transfers</span>
+                    </div>
+                    {Array.isArray(plan.budget.pools) && plan.budget.pools.map((p: any) => {
+                      const pct = p.committed_rs > 0 ? Math.min(100, Math.round((p.planned_spend_rs / p.committed_rs) * 100)) : 0
+                      return (
+                        <div key={p.pool_name} style={{ marginBottom: 14 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+                            <strong>{p.pool_name}</strong>
+                            <span className="stat-val" style={{ color: p.within_budget ? '#fff' : '#fca5a5' }}>
+                              Rs {fmt(p.planned_spend_rs)} / {fmt(p.committed_rs)}
+                            </span>
+                          </div>
+                          <div className="progress-track">
+                            <div className="progress-fill" style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      )
+                    })}
+                    <div style={{ marginTop: 12, fontSize: 12.5, color: 'var(--text-sub)' }}>
+                      <strong style={{ color: '#fff' }}>Shortage Priority Rule:</strong> {plan.priority_rule}
+                    </div>
+                  </>
+                )}
+
+                {activeArea === 'shifts' && (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                      <h2 style={{ margin: 0, fontSize: 17 }}>Volunteer Shifts</h2>
+                      <span className={`badge ${plan.shifts.feasible ? 'badge-purple' : 'badge-danger'}`}>
+                        {plan.shifts.feasible ? 'FEASIBLE' : 'SHORTFALL'}
+                      </span>
+                    </div>
+                    <div className="stat-row"><span className="stat-label">Confirmed / Required</span><span className="stat-val">{fmt(plan.shifts.volunteers_confirmed)} / {fmt(plan.shifts.volunteers_required_per_day)}</span></div>
+                    <div className="stat-row"><span className="stat-label">Max Hours / Volunteer / Day</span><span className="stat-val">{fmt(plan.shifts.max_hours_per_volunteer_day)} hrs</span></div>
+                    {Array.isArray(plan.shifts.schedule) && (
+                      <div style={{ marginTop: 12 }}>
+                        {plan.shifts.schedule.map((s: any) => (
+                          <div key={s.shift} className="stat-row">
+                            <span className="stat-label">{s.shift}</span>
+                            <span className="stat-val">{s.total_volunteers} vol ({s.volunteers_per_camp}/camp) • {s.doctor_coverage}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {/* Matching Provenance & Custom Constraints ONLY for Selected Area */}
+                {(areaDecisions.length > 0 || areaCustom.length > 0) && (
+                  <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+                    <div className="kpi-label" style={{ marginBottom: 8 }}>Matching Provenance & Rules</div>
+                    {areaDecisions.map((d, i) => (
+                      <div key={i} style={{ fontSize: 12.5, color: 'var(--text-sub)', marginBottom: 5 }}>
+                        • <span style={{ color: '#fff' }}>{d.decision}</span> ({d.source_message_ids.join(', ') || 'system'} — {d.rule})
+                      </div>
+                    ))}
+                    {areaCustom.map((cc, i) => (
+                      <div key={i} style={{ fontSize: 12.5, color: 'var(--purple-bright)', marginBottom: 4 }}>
+                        • [{cc.source_message_id}] {cc.description}
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
-              <div className="stat-row">
-                <span className="stat-label">Truck Trips (Main Route)</span>
-                <span className="stat-val">{fmtNum(plan.transport.truck_trips)} ({fmtNum(plan.transport.cargo_to_trucks_kg)} kg)</span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">4x4 Pickup Trips (Restricted)</span>
-                <span className="stat-val">{fmtNum(plan.transport.pickup_trips)} ({fmtNum(plan.transport.cargo_to_pickup_kg)} kg)</span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Cold-Box + Gen Van Trips</span>
-                <span className="stat-val">{fmtNum(plan.transport.cold_van_trips)}</span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Total Transport Cost</span>
-                <span className="stat-val">Rs {fmtNum(plan.transport.total_transport_cost_rs)}</span>
-              </div>
-              {Array.isArray(plan.transport.pickup_only_locations) && plan.transport.pickup_only_locations.length > 0 && (
-                <div style={{ marginTop: 10, fontSize: 12, color: '#fbbf24', background: 'rgba(245,158,11,0.1)', padding: '6px 10px', borderRadius: 6 }}>
-                  Pickup-only access: {plan.transport.pickup_only_locations.join(', ')}
-                </div>
-              )}
-            </div>
+            </>
+          )}
+        </div>
+      )}
 
-            {/* 4. MEDICAL */}
-            <div className="cmd-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                <span className="badge badge-rose"><HeartPulse size={13} /> MEDICAL</span>
-                <span style={{ fontSize: 12, color: plan.medical.cold_chain_requires_power ? '#34d399' : 'var(--text-muted)' }}>
-                  {plan.medical.cold_chain_required ? 'Cold Chain Active' : 'Standard'}
-                </span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Medicine Packs Needed</span>
-                <span className="stat-val">{fmtNum(plan.medical.medicine_packs_needed)}</span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Total Medical Cost</span>
-                <span className="stat-val">Rs {fmtNum(plan.medical.total_medical_cost_rs)}</span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Doctor Coverage</span>
-                <span className="stat-val">
-                  {plan.medical.doctor_name || 'Doctor'} (until {plan.medical.doctor_until_hour ?? '—'}:00)
-                </span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Cold-Chain Vehicle</span>
-                <span className="stat-val" style={{ color: '#fb7185' }}>{plan.medical.assigned_cold_vehicle}</span>
+      {/* TAB 2: INGEST (Model Picker + Message Pack / Live Update) */}
+      {activeTab === 'ingest' && (
+        <div key="tab-ingest" className="panel anim-enter">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
+            <div>
+              <h2 style={{ margin: 0, fontSize: 17 }}>Message Ingestion & Model Selection</h2>
+              <div style={{ fontSize: 12.5, color: 'var(--text-sub)', marginTop: 2 }}>
+                Shared pipeline with <code>./run.sh &lt;file&gt;</code>
               </div>
             </div>
+            <label className="btn">
+              <FileUp size={14} /> Load .txt File
+              <input type="file" accept=".txt,.text" onChange={handleFileUpload} style={{ display: 'none' }} />
+            </label>
+          </div>
 
-            {/* 5. BUDGET */}
-            <div className="cmd-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                <span className="badge badge-violet"><Wallet size={13} /> BUDGET</span>
-                <span style={{ fontSize: 11, color: '#a78bfa' }}>Pools Isolated</span>
+          {/* Model Selector */}
+          <div style={{ marginBottom: 14, padding: 12, borderRadius: 10, background: '#000', border: '1px solid var(--border)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <Cpu size={14} color="#c084fc" />
+              <span style={{ fontSize: 12.5, fontWeight: 600 }}>Extraction Model</span>
+            </div>
+            <select
+              className="input-select"
+              value={selectedModel}
+              onChange={(e) => setSelectedModel(e.target.value)}
+            >
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+            {currentModelInfo && (
+              <div style={{ marginTop: 6, fontSize: 12, color: 'var(--text-sub)' }}>
+                {currentModelInfo.justification}
               </div>
-              {Array.isArray(plan.budget.pools) && plan.budget.pools.map((p: any) => {
-                const pct = p.committed_rs > 0 ? Math.min(100, Math.round((p.planned_spend_rs / p.committed_rs) * 100)) : 0
+            )}
+          </div>
+
+          <textarea
+            className="textarea-cmd"
+            placeholder="Paste an initial message pack or a single live update message..."
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+          />
+
+          {error && <div style={{ marginTop: 8, color: '#fca5a5', fontSize: 13 }}>Error: {error}</div>}
+
+          <div style={{ display: 'flex', gap: 10, marginTop: 12, flexWrap: 'wrap' }}>
+            <button className="btn btn-purple" disabled={loading || !inputText.trim()} onClick={() => runMessages(true)}>
+              <Send size={14} /> {loading ? 'Running...' : 'Run Initial Pack (Reset)'}
+            </button>
+            <button className="btn btn-white" disabled={loading || !inputText.trim() || !hasData} onClick={() => runMessages(false)}>
+              <Send size={14} /> {loading ? 'Updating...' : 'Send Live Update'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: FLAGS (Rejected / Stale / Irrelevant) */}
+      {activeTab === 'flags' && (
+        <div key="tab-flags" className="panel anim-enter">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
+            <h2 style={{ margin: 0, fontSize: 17 }}>Flagged Messages ({filteredFlags.length})</h2>
+            <div className="area-pills" style={{ marginBottom: 0 }}>
+              {(['all', 'rejected', 'stale', 'irrelevant'] as const).map((f) => (
+                <button
+                  key={f}
+                  className={`area-pill ${flagFilter === f ? 'active' : ''}`}
+                  style={{ padding: '5px 12px', fontSize: 12 }}
+                  onClick={() => setFlagFilter(f)}
+                >
+                  {f.toUpperCase()}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {filteredFlags.length === 0 ? (
+            <div style={{ fontSize: 13, color: 'var(--text-sub)', padding: '20px 0' }}>
+              No flagged messages in this category.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {filteredFlags.map((fm) => {
+                const cls = fm.status === 'rejected' ? 'badge-danger' : fm.status === 'stale' ? 'badge-warn' : 'badge-muted'
                 return (
-                  <div key={p.pool_name} style={{ marginBottom: 10 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                      <span style={{ fontWeight: 600 }}>{p.pool_name}</span>
-                      <span style={{ color: p.within_budget ? '#34d399' : '#fb7185' }}>
-                        Rs {fmtNum(p.planned_spend_rs)} / {fmtNum(p.committed_rs)}
-                      </span>
+                  <div key={`${fm.message_id}-${fm.status}`} style={{ background: '#000', border: '1px solid var(--border)', borderRadius: 10, padding: 14 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' }}>
+                      <span className={`badge ${cls}`}>{fm.status.toUpperCase()}</span>
+                      <strong>{fm.message_id}</strong>
+                      <span style={{ fontSize: 12, color: 'var(--text-sub)' }}>{fm.sender} {fm.date_str ? `• ${fm.date_str}` : ''}</span>
                     </div>
-                    <div className="progress-track">
-                      <div
-                        className="progress-fill"
-                        style={{
-                          width: `${pct}%`,
-                          background: p.within_budget ? '#8b5cf6' : '#f43f5e',
-                        }}
-                      />
-                    </div>
+                    <div style={{ fontSize: 13.5, marginBottom: 4 }}>{fm.reason}</div>
+                    {fm.rule_violated && (
+                      <div style={{ fontSize: 12.5, color: 'var(--purple-bright)', marginBottom: 6 }}>
+                        Rule: {fm.rule_violated}
+                      </div>
+                    )}
+                    <div style={{ fontSize: 12, color: 'var(--text-dim)', fontStyle: 'italic' }}>“{fm.raw_text}”</div>
                   </div>
                 )
               })}
             </div>
-
-            {/* 6. VOLUNTEER SHIFTS */}
-            <div className="cmd-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                <span className="badge badge-sky"><Users size={13} /> VOLUNTEER SHIFTS</span>
-                <span className={`badge ${plan.shifts.feasible ? 'badge-emerald' : 'badge-rose'}`}>
-                  {plan.shifts.feasible ? 'FEASIBLE' : 'SHORTFALL'}
-                </span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Confirmed / Required</span>
-                <span className="stat-val">
-                  {fmtNum(plan.shifts.volunteers_confirmed)} / {fmtNum(plan.shifts.volunteers_required_per_day)}
-                </span>
-              </div>
-              <div className="stat-row">
-                <span className="stat-label">Max Hours / Day</span>
-                <span className="stat-val">{fmtNum(plan.shifts.max_hours_per_volunteer_day)} hrs</span>
-              </div>
-              {Array.isArray(plan.shifts.schedule) && (
-                <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
-                  {plan.shifts.schedule.map((s: any) => (
-                    <div key={s.shift} style={{ fontSize: 12, marginBottom: 6 }}>
-                      <div style={{ fontWeight: 600, color: '#38bdf8' }}>{s.shift}</div>
-                      <div style={{ color: 'var(--text-secondary)' }}>
-                        {s.total_volunteers} volunteers ({s.volunteers_per_camp}/camp) • {s.doctor_coverage}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Priority Rule & Unseen Custom Constraints */}
-          <section className="cmd-card" style={{ marginBottom: 20 }}>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: 4 }}>
-              Shortage Priority Rule & Decision Provenance
-            </div>
-            <div style={{ fontSize: 13, color: '#e2e8f0', marginBottom: 10 }}>
-              {plan.priority_rule}
-            </div>
-            {plan.custom_constraints.length > 0 && (
-              <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#fbbf24', marginBottom: 6 }}>
-                  Additional Extracted Constraints ({plan.custom_constraints.length})
-                </div>
-                {plan.custom_constraints.map((cc, idx) => (
-                  <div key={idx} style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 3 }}>
-                    • [{cc.area}] ({cc.source_message_id}): {cc.description}
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        </>
+          )}
+        </div>
       )}
 
-      {/* Flagged Messages (Rejected / Stale / Irrelevant) */}
-      <section className="cmd-card" style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-          <AlertTriangle size={16} color="#fbbf24" />
-          <strong style={{ fontSize: 14 }}>
-            Flagged Messages — Rejected, Stale & Irrelevant ({state?.flagged_messages.length ?? 0})
-          </strong>
-        </div>
-
-        {!state?.flagged_messages.length ? (
-          <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>No flagged messages yet.</div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {state.flagged_messages.map((fm) => {
-              const badgeCls =
-                fm.status === 'rejected'
-                  ? 'badge-rose'
-                  : fm.status === 'stale'
-                    ? 'badge-amber'
-                    : 'badge-slate'
-              return (
-                <div
-                  key={`${fm.message_id}-${fm.status}`}
-                  style={{
-                    background: 'var(--bg-base)',
-                    border: '1px solid var(--border)',
-                    borderRadius: 10,
-                    padding: 12,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
-                    <span className={`badge ${badgeCls}`}>{fm.status.toUpperCase()}</span>
-                    <strong style={{ fontSize: 13 }}>{fm.message_id}</strong>
-                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      {fm.sender} {fm.date_str ? `• ${fm.date_str}` : ''}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 13, color: '#f8fafc', marginBottom: 4 }}>
-                    <strong>Reason:</strong> {fm.reason}
-                  </div>
-                  {fm.rule_violated && (
-                    <div style={{ fontSize: 12.5, color: '#fda4af', marginBottom: 6 }}>
-                      <strong>Rule:</strong> {fm.rule_violated}
-                    </div>
-                  )}
-                  <div style={{ fontSize: 12, color: 'var(--text-muted)', fontStyle: 'italic' }}>
-                    “{fm.raw_text}”
-                  </div>
-                </div>
-              )
-            })}
+      {/* TAB 4: TRACE (Numbered Model Calls + Exact API Tokens) */}
+      {activeTab === 'trace' && (
+        <div key="tab-trace" className="panel anim-enter">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
+            <h2 style={{ margin: 0, fontSize: 17 }}>Model Execution Trace</h2>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {state?.runs.map((r) => (
+                <span key={r.run_id} className="badge badge-purple">
+                  {r.run_id} ({r.run_type}): {fmt(r.total_tokens)} tok • {r.duration_seconds.toFixed(2)}s
+                </span>
+              ))}
+            </div>
           </div>
-        )}
-      </section>
 
-      {/* Collapsible Execution Trace Panel */}
-      <section className="cmd-card">
-        <div
-          onClick={() => setTraceOpen(!traceOpen)}
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            cursor: 'pointer',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {traceOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-            <strong style={{ fontSize: 14 }}>
-              Model Execution Trace ({state?.trace.length ?? 0} calls)
-            </strong>
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {state?.runs.map((r) => (
-              <span key={r.run_id} className="badge badge-sky">
-                {r.run_id} ({r.run_type}): {fmtNum(r.total_tokens)} tok • {r.duration_seconds.toFixed(2)}s
-              </span>
-            ))}
-          </div>
-        </div>
-
-        {traceOpen && (
-          <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {!state?.trace.length ? (
-              <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>No model calls recorded yet.</div>
-            ) : (
-              state.trace.map((tc: TraceCall) => {
+          {!state?.trace.length ? (
+            <div style={{ fontSize: 13, color: 'var(--text-sub)', padding: '20px 0' }}>
+              No model calls recorded yet.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {state.trace.map((tc: TraceCall) => {
                 const isExp = !!expandedCalls[tc.call_number]
                 return (
-                  <div
-                    key={tc.call_number}
-                    style={{
-                      background: 'var(--bg-base)',
-                      border: '1px solid var(--border)',
-                      borderRadius: 10,
-                      padding: 12,
-                    }}
-                  >
+                  <div key={tc.call_number} style={{ background: '#000', border: '1px solid var(--border)', borderRadius: 10, padding: 14 }}>
                     <div
-                      onClick={() => toggleCall(tc.call_number)}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        cursor: 'pointer',
-                        flexWrap: 'wrap',
-                        gap: 8,
-                      }}
+                      onClick={() => setExpandedCalls((p) => ({ ...p, [tc.call_number]: !p[tc.call_number] }))}
+                      style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', flexWrap: 'wrap', gap: 8 }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        {isExp ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                        <strong style={{ fontSize: 13 }}>Call #{tc.call_number}</strong>
-                        <span className="badge badge-violet">{tc.model_name}</span>
-                        <span className="badge badge-cyan">{tc.area}</span>
-                        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                          {tc.run_id} ({tc.run_type})
-                        </span>
+                        {isExp ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                        <strong>Call #{tc.call_number}</strong>
+                        <span className="badge badge-purple">{tc.model_name}</span>
+                        <span className="badge badge-white">{tc.area}</span>
+                        <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>{tc.run_id}</span>
                       </div>
-                      <div style={{ fontSize: 12, color: '#38bdf8', fontVariantNumeric: 'tabular-nums' }}>
-                        in: {fmtNum(tc.input_tokens)} • out: {fmtNum(tc.output_tokens)} •{' '}
-                        <strong>total: {fmtNum(tc.total_tokens)}</strong>
+                      <div style={{ fontSize: 12, color: 'var(--text-sub)', fontFamily: 'JetBrains Mono, monospace' }}>
+                        in: {fmt(tc.input_tokens)} • out: {fmt(tc.output_tokens)} • <strong style={{ color: '#fff' }}>total: {fmt(tc.total_tokens)}</strong>
                       </div>
                     </div>
 
-                    {tc.error && (
-                      <div style={{ marginTop: 6, fontSize: 12, color: '#fb7185' }}>
-                        Error: {tc.error}
-                      </div>
-                    )}
+                    {tc.error && <div style={{ marginTop: 8, fontSize: 12, color: '#fca5a5' }}>Error: {tc.error}</div>}
 
                     {isExp && (
-                      <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                      <div className="anim-enter" style={{ marginTop: 12, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                         <div>
-                          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>INPUT</div>
+                          <div className="kpi-label">Input</div>
                           <div className="mono-box">{tc.input_text}</div>
                         </div>
                         <div>
-                          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>OUTPUT</div>
+                          <div className="kpi-label">Output</div>
                           <div className="mono-box">{tc.output_text}</div>
                         </div>
                       </div>
                     )}
                   </div>
                 )
-              })
-            )}
-          </div>
-        )}
-      </section>
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }
