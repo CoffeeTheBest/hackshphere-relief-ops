@@ -34,6 +34,45 @@ const AREA_META: Array<{ id: PlanArea; label: string; icon: React.ReactNode }> =
   { id: 'shifts', label: 'Shifts', icon: <Users size={14} /> },
 ]
 
+const FALLBACK_MODELS: ModelOption[] = [
+  {
+    id: 'auto',
+    provider: 'auto',
+    label: 'Auto (Groq -> Gemini Fallback)',
+    justification: 'Uses openai/gpt-oss-20b first for speed/JSON accuracy; auto-fails over to gemini-3.5-flash-lite.',
+  },
+  {
+    id: 'openai/gpt-oss-20b',
+    provider: 'openai',
+    label: 'GPT-OSS 20B (Groq)',
+    justification: 'Low-reasoning mode: 100% valid structured JSON and low token usage (~5.7s).',
+  },
+  {
+    id: 'gemini-3.5-flash-lite',
+    provider: 'gemini',
+    label: 'Gemini 3.5 Flash-Lite',
+    justification: 'Ultra-fast Google small model for low-latency extraction and fallback.',
+  },
+  {
+    id: 'qwen/qwen3.8-27b',
+    provider: 'openai',
+    label: 'Qwen 3.8 27B (Groq)',
+    justification: 'Strong multilingual & Roman Urdu comprehension.',
+  },
+  {
+    id: 'allam-2-7b',
+    provider: 'openai',
+    label: 'ALLaM 2 7B (Groq)',
+    justification: 'Lightweight 7B model for minimal parameter footprint.',
+  },
+  {
+    id: 'openai/gpt-oss-120b',
+    provider: 'openai',
+    label: 'GPT-OSS 120B (Groq)',
+    justification: 'High-capacity reasoning model for dense unseen constraints.',
+  },
+]
+
 function fmt(v: unknown): string {
   if (typeof v === 'number' && !Number.isNaN(v)) return v.toLocaleString()
   return String(v ?? '—')
@@ -41,8 +80,9 @@ function fmt(v: unknown): string {
 
 export default function App() {
   const [state, setState] = useState<SystemState | null>(null)
-  const [models, setModels] = useState<ModelOption[]>([])
+  const [models, setModels] = useState<ModelOption[]>(FALLBACK_MODELS)
   const [selectedModel, setSelectedModel] = useState('auto')
+  const [modelMenuOpen, setModelMenuOpen] = useState(false)
   const [activeTab, setActiveTab] = useState<MainTab>('plan')
   const [activeArea, setActiveArea] = useState<PlanArea>('shelter')
   const [flagFilter, setFlagFilter] = useState<'all' | 'rejected' | 'stale' | 'irrelevant'>('all')
@@ -59,7 +99,10 @@ export default function App() {
         setState(s)
         if (s.messages.length === 0) setActiveTab('ingest')
       }
-      if (mRes.ok) setModels(await mRes.json())
+      if (mRes.ok) {
+        const list = await mRes.json()
+        if (Array.isArray(list) && list.length > 0) setModels(list)
+      }
     } catch {
       // ignore initial offline poll
     }
@@ -403,25 +446,68 @@ export default function App() {
             </label>
           </div>
 
-          {/* Model Selector */}
-          <div style={{ marginBottom: 14, padding: 12, borderRadius: 10, background: '#000', border: '1px solid var(--border)' }}>
+          {/* Custom Animated Model Selector */}
+          <div style={{ marginBottom: 14, padding: 12, borderRadius: 10, background: '#000', border: '1px solid var(--border)', position: 'relative' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
               <Cpu size={14} color="#c084fc" />
               <span style={{ fontSize: 12.5, fontWeight: 600 }}>Extraction Model</span>
             </div>
-            <select
+            <button
+              type="button"
               className="input-select"
-              value={selectedModel}
-              onChange={(e) => setSelectedModel(e.target.value)}
+              onClick={() => setModelMenuOpen((o) => !o)}
+              style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', textAlign: 'left' }}
             >
-              {models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
+              <span>{currentModelInfo?.label || 'Auto (Groq -> Gemini Fallback)'}</span>
+              <ChevronDown size={15} color="#c084fc" style={{ transform: modelMenuOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.18s ease' }} />
+            </button>
+            {modelMenuOpen && (
+              <div
+                className="anim-enter"
+                style={{
+                  position: 'absolute',
+                  left: 12,
+                  right: 12,
+                  top: 76,
+                  zIndex: 50,
+                  background: 'var(--surface-2)',
+                  border: '1px solid var(--purple-border)',
+                  borderRadius: 10,
+                  padding: 6,
+                  boxShadow: '0 16px 40px rgba(0, 0, 0, 0.8)',
+                }}
+              >
+                {models.map((m) => {
+                  const active = m.id === selectedModel
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedModel(m.id)
+                        setModelMenuOpen(false)
+                      }}
+                      style={{
+                        width: '100%',
+                        textAlign: 'left',
+                        padding: '9px 11px',
+                        borderRadius: 7,
+                        border: 'none',
+                        background: active ? 'var(--purple-tint)' : 'transparent',
+                        color: active ? '#fff' : 'var(--text-sub)',
+                        cursor: 'pointer',
+                        display: 'block',
+                      }}
+                    >
+                      <div style={{ fontSize: 13, fontWeight: 600, color: active ? '#c084fc' : '#fff' }}>{m.label}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-dim)', marginTop: 2 }}>{m.justification}</div>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
             {currentModelInfo && (
-              <div style={{ marginTop: 6, fontSize: 12, color: 'var(--text-sub)' }}>
+              <div style={{ marginTop: 7, fontSize: 12, color: 'var(--text-sub)' }}>
                 {currentModelInfo.justification}
               </div>
             )}
