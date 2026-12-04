@@ -301,3 +301,28 @@ def test_primary_to_fallback_provider(tmp_path: Path, monkeypatch) -> None:
     assert state.trace[0].total_tokens == 125
     assert state.trace[0].error is None
 
+
+def test_undated_live_rate_update_supersedes_dated_pack() -> None:
+    facts, raw_by_id = _sample_extracted_facts()
+    accepted: list[ExtractedMessageFacts] = []
+    for f in facts:
+        ok, _ = validate_candidate_fact(f, raw_by_id[f.message_id], accepted, "run-1")
+        if ok:
+            accepted.append(f)
+
+    live_raw = RawMessage(id="M13", sender="Ration supplier", raw_text="Salam, rate ab Rs 280 per kg ho gaya hai.")
+    raw_by_id["M13"] = live_raw
+    live_fact = ExtractedMessageFacts(
+        message_id="M13",
+        sender="Ration supplier",
+        date_sort_key=0,
+        ration_price_per_kg_rs=280,
+        supersedes_previous_rate=True,
+    )
+    accepted.append(live_fact)
+    plan, flagged = build_plan(accepted, raw_by_id, [], "run-2")
+    assert plan.food["active_price_per_kg_rs"] == 280
+    assert plan.food["active_price_source"] == "M13"
+    stale_ids = {f.message_id for f in flagged if f.status == "stale"}
+    assert {"M5", "M6"}.issubset(stale_ids)
+

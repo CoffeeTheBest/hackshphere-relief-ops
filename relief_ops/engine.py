@@ -251,8 +251,12 @@ def build_plan(
     active_price_rs = 0
     active_price_msg = ""
     if price_entries:
-        # Latest by date_sort_key (or order of arrival if tie) wins
-        latest_idx = max(range(len(price_entries)), key=lambda idx: (price_entries[idx][0], idx))
+        # Undated live updates arrive after earlier dated messages, so inherit the highest date seen so far
+        max_date_seen = max((e[0] for e in price_entries if e[0] > 0), default=0)
+        latest_idx = max(
+            range(len(price_entries)),
+            key=lambda idx: (price_entries[idx][0] if price_entries[idx][0] > 0 else max_date_seen, idx),
+        )
         active_price_rs = price_entries[latest_idx][1]
         active_price_msg = price_entries[latest_idx][3]
         for idx, (dkey, price, _, mid, fact_obj) in enumerate(price_entries):
