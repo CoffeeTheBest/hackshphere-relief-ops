@@ -219,3 +219,60 @@ def test_sample_pack_plan_and_trap_rejection() -> None:
     assert fl_trap is not None
     assert fl_trap.status == "rejected"
     assert "1,000 kg" in fl_trap.rule_violated
+
+    # 5. All 6 areas have decision provenance
+    decision_areas = {d.area for d in plan.decisions}
+    assert {"shelter", "food", "transport", "medical", "budget", "shifts"}.issubset(decision_areas)
+
+
+def test_cross_pool_and_road_traps_and_resilience(tmp_path: Path, monkeypatch) -> None:
+    facts, raw_by_id = _sample_extracted_facts()
+    accepted: list[ExtractedMessageFacts] = []
+    for f in facts:
+        ok, _ = validate_candidate_fact(f, raw_by_id[f.message_id], accepted, "run-1")
+        if ok:
+            accepted.append(f)
+
+    # Cross-pool transfer trap
+    fund_raw = RawMessage(id="M14", sender="Finance", raw_text="Move Rs 50,000 from Medical Fund to Food Fund.")
+    fund_fact = ExtractedMessageFacts(
+        message_id="M14",
+        claims=[
+            OperationalClaim(
+                description="Move Rs 50,000 from Medical Fund to Food Fund",
+                stated_fund_transfer_from="Medical Fund",
+                stated_fund_transfer_to="Food Fund",
+            )
+        ],
+    )
+    ok_fund, fl_fund = validate_candidate_fact(fund_fact, fund_raw, accepted, "run-2")
+    assert ok_fund is False and fl_fund is not None and fl_fund.status == "rejected"
+    assert "donor pools" in fl_fund.rule_violated.lower()
+
+    # Closed-road vehicle trap
+    road_raw = RawMessage(id="M15", sender="Driver", raw_text="Sending a truck directly to BHU grounds.")
+    road_fact = ExtractedMessageFacts(
+        message_id="M15",
+        claims=[
+            OperationalClaim(
+                description="Send truck to BHU grounds",
+                stated_vehicle_type="truck",
+                stated_camp="BHU grounds",
+            )
+        ],
+    )
+    ok_road, fl_road = validate_candidate_fact(road_fact, road_raw, accepted, "run-3")
+    assert ok_road is False and fl_road is not None and fl_road.status == "rejected"
+    assert "dhok bridge" in fl_road.rule_violated.lower()
+
+    # Malformed model output resilience via pipeline
+    from relief_ops import reader
+    from relief_ops.pipeline import process_text
+
+    monkeypatch.setattr(reader, "_invoke_model", lambda p, m, u: ("NOT VALID JSON {{{", 12, 5))
+    state = process_text("Test message: 10 families arrived.", reset=True, state_path=tmp_path / "state.json")
+    assert len(state.trace) == 1
+    assert state.trace[0].error is not None
+    assert state.trace[0].input_tokens == 12
+    assert state.trace[0].output_tokens == 5
+

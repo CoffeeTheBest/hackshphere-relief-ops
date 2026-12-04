@@ -84,6 +84,14 @@ def format_export_text(state: SystemState) -> str:
         lines.append("  Output:")
         for ln in tc.output_text.splitlines():
             lines.append(f"    {ln}")
+        run_flags = [f for f in state.flagged_messages if f.run_id == tc.run_id]
+        if run_flags:
+            lines.append("  Plan Protection / Conflict Decisions:")
+            for rf in run_flags:
+                lines.append(
+                    f"    - [{rf.message_id}] {rf.status.upper()}: {rf.reason} "
+                    f"(Rule: {rf.rule_violated or 'N/A'})"
+                )
         lines.append("-" * 40)
 
     lines.append("")

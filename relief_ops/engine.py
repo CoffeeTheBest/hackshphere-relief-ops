@@ -401,6 +401,19 @@ def build_plan(
 
     medical_cost_rs = total_people * med_pack_rs
 
+    decisions.append(
+        DecisionTraceItem(
+            area="medical",
+            decision=(
+                f"{total_people} medicine packs (Rs {medical_cost_rs:,}); "
+                f"{doctor_name or 'Doctor'} until {doctor_until or '—'}:00; "
+                f"cold-chain vehicle: {cold_vans[0].name if cold_vans else 'None'}."
+            ),
+            source_message_ids=list(dict.fromkeys(med_sources)),
+            rule="Cold-chain medicines require powered cold-box vehicle; doctor hours reflected in shifts",
+        )
+    )
+
     # --- 7. Budget (Strict Pool Isolation) ---
     pools: list[FundPoolFact] = []
     budget_sources: list[str] = []
@@ -506,6 +519,18 @@ def build_plan(
                 "doctor_coverage": doc_note,
             }
         )
+
+    decisions.append(
+        DecisionTraceItem(
+            area="shifts",
+            decision=(
+                f"{shifts_per_day} shift(s)/day across {camp_count} camp(s) requiring "
+                f"{volunteers_required_unique} volunteers/day (confirmed: {vol_total})."
+            ),
+            source_message_ids=list(dict.fromkeys(shift_sources)),
+            rule=f"Max {vol_max_h}h/day per volunteer; min {min_per_camp} volunteers/camp/shift",
+        )
+    )
 
     # --- 9. Custom / Unseen Constraints ---
     custom_list: list[dict[str, Any]] = []
