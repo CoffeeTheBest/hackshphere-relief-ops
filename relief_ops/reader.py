@@ -38,29 +38,40 @@ OPENAI_BASE_URL = os.environ.get(
 )
 
 
-def resolve_provider_and_model(explicit_model: str = "") -> tuple[str, str]:
-    """Select provider ('gemini', 'openai', or 'ollama') and default small model."""
-    gemini_key = os.environ.get("GEMINI_API_KEY", GEMINI_API_KEY)
+def resolve_provider_chain(explicit_model: str = "") -> list[tuple[str, str]]:
+    """Return ordered list of (provider, model_name) pairs: primary first, then fallbacks."""
+    gemini_key = os.environ.get("GEMINI_API_KEY", "") or GEMINI_API_KEY
     openai_key = os.environ.get("OPENAI_API_KEY", "") or os.environ.get("GROQ_API_KEY", "") or OPENAI_API_KEY
-    provider = os.environ.get("HACKSPHERE_PROVIDER", "").lower().strip()
+    explicit_provider = os.environ.get("HACKSPHERE_PROVIDER", "").lower().strip()
 
-    if not provider:
-        if gemini_key:
-            provider = "gemini"
-        elif openai_key:
-            provider = "openai"
-        else:
-            provider = "ollama"
+    if explicit_provider:
+        model = explicit_model or os.environ.get("HACKSPHERE_MODEL", "")
+        if not model:
+            if explicit_provider == "gemini":
+                model = "gemini-3.5-flash-lite"
+            elif explicit_provider == "openai":
+                model = "openai/gpt-oss-20b" if os.environ.get("GROQ_API_KEY") else "gpt-4o-mini"
+            else:
+                model = "qwen2.5:3b"
+        return [(explicit_provider, model)]
 
-    model = explicit_model or os.environ.get("HACKSPHERE_MODEL", "")
-    if not model:
-        if provider == "gemini":
-            model = "gemini-3.5-flash-lite"
-        elif provider == "openai":
-            model = "openai/gpt-oss-20b" if os.environ.get("GROQ_API_KEY") else "gpt-4o-mini"
-        else:
-            model = "qwen2.5:3b"
-    return provider, model
+    chain: list[tuple[str, str]] = []
+    if openai_key:
+        m = explicit_model or os.environ.get("HACKSPHERE_MODEL", "") or (
+            "openai/gpt-oss-20b" if os.environ.get("GROQ_API_KEY") else "gpt-4o-mini"
+        )
+        chain.append(("openai", m))
+    if gemini_key:
+        m = explicit_model or os.environ.get("HACKSPHERE_GEMINI_MODEL", "") or "gemini-3.5-flash-lite"
+        chain.append(("gemini", m))
+    if not chain:
+        chain.append(("ollama", explicit_model or os.environ.get("HACKSPHERE_MODEL", "") or "qwen2.5:3b"))
+    return chain
+
+
+def resolve_provider_and_model(explicit_model: str = "") -> tuple[str, str]:
+    """Select primary provider and model."""
+    return resolve_provider_chain(explicit_model)[0]
 
 EXTRACTION_SYSTEM_PROMPT = """You are a precise relief-operations data extractor.
 Extract structured facts from each message (English or Roman Urdu) into JSON.
@@ -273,8 +284,8 @@ def extract_facts_batch(
     model_name: str = DEFAULT_MODEL,
     batch_size: int = 4,
 ) -> tuple[list[ExtractedMessageFacts], list[TraceCall]]:
-    """Call the configured LLM (Ollama, Gemini, or OpenAI/Groq) to extract structured facts."""
-    provider, resolved_model = resolve_provider_and_model(model_name)
+    """Call the configured LLM chain (primary + fallback) to extract structured facts."""
+    chain = resolve_provider_chain(model_name)
     all_facts: list[ExtractedMessageFacts] = []
     trace_calls: list[TraceCall] = []
     call_num = starting_call_number
@@ -288,15 +299,25 @@ def extract_facts_batch(
         in_tok = 0
         out_tok = 0
         err_msg = None
+        used_model = chain[0][1]
+        succeeded = False
 
-        try:
-            output_text, in_tok, out_tok = _invoke_model(provider, resolved_model, user_prompt)
+        for provider, cand_model in chain:
+            try:
+                used_model = cand_model
+                output_text, in_tok, out_tok = _invoke_model(provider, cand_model, user_prompt)
+                parsed = _extract_json_payload(output_text)
+                raw_items = parsed.get("messages", [])
+                if isinstance(parsed, dict) and not raw_items and "message_id" in parsed:
+                    raw_items = [parsed]
+                succeeded = True
+                err_msg = None
+                break
+            except Exception as exc:
+                err_msg = re.sub(r"([?&]key=)[^&\s'\"]+", r"\1***", f"Model/parse error ({cand_model}): {exc}")
+                output_text = output_text or err_msg
 
-            parsed = _extract_json_payload(output_text)
-            raw_items = parsed.get("messages", [])
-            if isinstance(parsed, dict) and not raw_items and "message_id" in parsed:
-                raw_items = [parsed]
-
+        if succeeded:
             by_id = {str(item.get("message_id", "")): item for item in raw_items if isinstance(item, dict)}
             for m in batch:
                 item = by_id.get(m.id)
@@ -339,9 +360,7 @@ def extract_facts_batch(
                             is_relevant=True,
                         )
                     )
-        except Exception as exc:
-            err_msg = re.sub(r"([?&]key=)[^&\s'\"]+", r"\1***", f"Model/parse error: {exc}")
-            output_text = output_text or err_msg
+        else:
             # Safe fallback: do not crash plan; record empty facts with error in trace
             for m in batch:
                 all_facts.append(
@@ -358,7 +377,7 @@ def extract_facts_batch(
                 call_number=call_num,
                 run_id=run_id,
                 run_type="initial" if run_type == "initial" else "update",
-                model_name=resolved_model,
+                model_name=used_model,
                 area="reading",
                 input_text=user_prompt,
                 output_text=output_text,

@@ -276,3 +276,28 @@ def test_cross_pool_and_road_traps_and_resilience(tmp_path: Path, monkeypatch) -
     assert state.trace[0].input_tokens == 12
     assert state.trace[0].output_tokens == 5
 
+
+def test_primary_to_fallback_provider(tmp_path: Path, monkeypatch) -> None:
+    from relief_ops import reader
+    from relief_ops.pipeline import process_text
+
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    monkeypatch.setenv("GEMINI_API_KEY", "AQ.test")
+    monkeypatch.delenv("HACKSPHERE_PROVIDER", raising=False)
+
+    calls = []
+
+    def fake_invoke(provider: str, model_name: str, user_prompt: str):
+        calls.append((provider, model_name))
+        if provider == "openai":
+            raise RuntimeError("Simulated primary 429 rate limit")
+        return ('{"messages":[{"message_id":"M1","is_relevant":true,"families_count":42}]}', 100, 25)
+
+    monkeypatch.setattr(reader, "_invoke_model", fake_invoke)
+    state = process_text("42 families arrived.", reset=True, state_path=tmp_path / "state.json")
+    assert calls == [("openai", "openai/gpt-oss-20b"), ("gemini", "gemini-3.5-flash-lite")]
+    assert state.plan.shelter["families_resolved"] == 42
+    assert state.trace[0].model_name == "gemini-3.5-flash-lite"
+    assert state.trace[0].total_tokens == 125
+    assert state.trace[0].error is None
+
