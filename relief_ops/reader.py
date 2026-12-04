@@ -55,7 +55,7 @@ def resolve_provider_and_model(explicit_model: str = "") -> tuple[str, str]:
     model = explicit_model or os.environ.get("HACKSPHERE_MODEL", "")
     if not model:
         if provider == "gemini":
-            model = "gemini-2.5-flash-lite"
+            model = "gemini-3.5-flash-lite"
         elif provider == "openai":
             model = "openai/gpt-oss-20b" if os.environ.get("GROQ_API_KEY") else "gpt-4o-mini"
         else:
@@ -182,14 +182,14 @@ def _invoke_model(provider: str, model_name: str, user_prompt: str) -> tuple[str
     """Call the configured LLM provider and return (output_text, input_tokens, output_tokens)."""
     if provider == "gemini":
         api_key = os.environ.get("GEMINI_API_KEY", GEMINI_API_KEY)
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
         body = {
             "system_instruction": {"parts": [{"text": EXTRACTION_SYSTEM_PROMPT}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {"temperature": 0, "responseMimeType": "application/json"},
         }
         with httpx.Client(timeout=60.0) as client:
-            resp = client.post(url, json=body)
+            resp = client.post(url, headers={"x-goog-api-key": api_key}, json=body)
             resp.raise_for_status()
             data = resp.json()
         output_text = data["candidates"][0]["content"]["parts"][0]["text"]
