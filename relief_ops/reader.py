@@ -167,8 +167,8 @@ Schema per message object:
   "camp_close_hour": int|null,
   "shift_hours": int|null,
   "min_volunteers_per_camp_per_shift": int|null,
-  "claims": [{"description": str, "stated_quantity_kg": float|null, "stated_vehicle_type": str|null, "stated_trips": int|null, "stated_camp": str|null, "stated_fund_transfer_from": str|null, "stated_fund_transfer_to": str|null, "stated_hours": float|null}],
-  "custom_constraints": [{"area": "shelter"|"food"|"transport"|"medical"|"budget"|"shifts", "rule_type": str, "description": str, "limit_value": float|null, "unit": str}]
+  "claims": [{"description": str, "stated_quantity_kg": float, "stated_vehicle_type": str, "stated_trips": int, "stated_camp": str, "stated_fund_transfer_from": str, "stated_fund_transfer_to": str, "stated_hours": float, "stated_value": float, "stated_unit": str}],
+  "custom_constraints": [{"area": "shelter"|"food"|"transport"|"medical"|"budget"|"shifts", "rule_type": str, "description": str, "limit_value": float, "min_value": float, "max_value": float, "unit": str, "cost_rs": float, "per_unit": "per_family"|"per_person"|"per_camp"|"per_day"|"per_family_per_day"|"flat", "pool": str}]
 }
 
 Roman Urdu hints:

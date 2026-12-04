@@ -75,16 +75,23 @@ class OperationalClaim(BaseModel):
     stated_fund_transfer_from: Optional[str] = None
     stated_fund_transfer_to: Optional[str] = None
     stated_hours: Optional[float] = None
+    stated_value: Optional[float] = None
+    stated_unit: str = ""
 
 
 class CustomConstraint(BaseModel):
-    """Generic representation for unseen constraint types."""
+    """Generic representation for unseen constraint types and unseen costs."""
 
     area: Literal["shelter", "food", "transport", "medical", "budget", "shifts"]
     rule_type: str
     description: str
     limit_value: Optional[float] = None
+    min_value: Optional[float] = None
+    max_value: Optional[float] = None
     unit: str = ""
+    cost_rs: Optional[float] = None
+    per_unit: str = ""  # per_family | per_person | per_camp | per_day | per_family_per_day | flat
+    pool: str = ""
 
 
 class ExtractedMessageFacts(BaseModel):

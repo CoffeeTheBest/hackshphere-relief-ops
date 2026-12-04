@@ -61,12 +61,14 @@ def validate_candidate_fact(
     # Gather active fleet, roads, fund isolation, and shift limits from accepted facts + candidate
     all_vehicles: list[VehicleFact] = []
     all_roads: list[RoadFact] = []
+    all_custom: list[CustomConstraint] = []
     no_cross_pool = bool(candidate.no_cross_pool_transfer)
     max_vol_hours: int | None = candidate.volunteer_max_hours_per_day
 
     for f in accepted_facts:
         all_vehicles.extend(f.vehicles)
         all_roads.extend(f.roads)
+        all_custom.extend(f.custom_constraints)
         if f.no_cross_pool_transfer:
             no_cross_pool = True
         for pool in f.funds:
@@ -77,6 +79,7 @@ def validate_candidate_fact(
 
     all_vehicles.extend(candidate.vehicles)
     all_roads.extend(candidate.roads)
+    all_custom.extend(candidate.custom_constraints)
 
     # Check every operational claim in the candidate message
     for claim in candidate.claims:
@@ -163,6 +166,45 @@ def validate_candidate_fact(
                     rule_violated=rule,
                     run_id=run_id,
                 )
+
+        # 5. Unseen / custom numeric constraint checks
+        if claim.stated_value is not None:
+            c_unit = claim.stated_unit.lower().strip()
+            for cc in all_custom:
+                cc_unit = cc.unit.lower().strip()
+                if c_unit and cc_unit and (c_unit not in cc_unit and cc_unit not in c_unit):
+                    continue
+                upper = cc.max_value if cc.max_value is not None else cc.limit_value
+                if upper is not None and claim.stated_value > upper:
+                    rule = (
+                        f"Custom constraint ({cc.area}): {cc.description} "
+                        f"(max {upper:g} {cc.unit}, proposed {claim.stated_value:g} {claim.stated_unit})."
+                    )
+                    return False, FlaggedMessage(
+                        message_id=candidate.message_id,
+                        sender=candidate.sender or raw_msg.sender,
+                        date_str=candidate.date_str or raw_msg.date_str,
+                        raw_text=raw_msg.raw_text,
+                        status="rejected",
+                        reason=f"Claim '{claim.description}' violates {cc.area} constraint.",
+                        rule_violated=rule,
+                        run_id=run_id,
+                    )
+                if cc.min_value is not None and claim.stated_value < cc.min_value:
+                    rule = (
+                        f"Custom constraint ({cc.area}): {cc.description} "
+                        f"(min {cc.min_value:g} {cc.unit}, proposed {claim.stated_value:g} {claim.stated_unit})."
+                    )
+                    return False, FlaggedMessage(
+                        message_id=candidate.message_id,
+                        sender=candidate.sender or raw_msg.sender,
+                        date_str=candidate.date_str or raw_msg.date_str,
+                        raw_text=raw_msg.raw_text,
+                        status="rejected",
+                        reason=f"Claim '{claim.description}' violates {cc.area} minimum.",
+                        rule_violated=rule,
+                        run_id=run_id,
+                    )
 
     return True, None
 
@@ -426,17 +468,49 @@ def build_plan(
             budget_sources.append(f.message_id)
             pools.extend(f.funds)
 
+    # Compute any unseen custom constraint costs before building budget pools
+    custom_costs_by_pool: dict[str, int] = {}
+    camp_count_for_cost = max(1, len(camps))
+    for f in accepted_facts:
+        for cc in f.custom_constraints:
+            if cc.cost_rs is None or cc.cost_rs <= 0:
+                continue
+            pu = cc.per_unit.lower().strip()
+            if pu == "per_family":
+                amt = round(cc.cost_rs * resolved_families)
+            elif pu == "per_person":
+                amt = round(cc.cost_rs * total_people)
+            elif pu == "per_camp":
+                amt = round(cc.cost_rs * camp_count_for_cost)
+            elif pu == "per_day":
+                amt = round(cc.cost_rs * duration_days)
+            elif pu == "per_family_per_day":
+                amt = round(cc.cost_rs * resolved_families * duration_days)
+            else:
+                amt = round(cc.cost_rs)
+            target_key = (cc.pool or cc.area).lower().strip()
+            custom_costs_by_pool[target_key] = custom_costs_by_pool.get(target_key, 0) + amt
+
     pool_summaries: list[dict[str, Any]] = []
     for p in pools:
         cats = [c.lower() for c in p.allowed_categories]
         pname = p.pool_name.lower()
         allocated_cost = 0
         if "food" in pname or "food" in cats:
-            allocated_cost = total_food_cost_rs
+            allocated_cost = total_food_cost_rs + custom_costs_by_pool.get("food", 0)
         elif "medical" in pname or "medical" in cats:
-            allocated_cost = medical_cost_rs
+            allocated_cost = medical_cost_rs + custom_costs_by_pool.get("medical", 0)
         elif "shelter" in pname or "transport" in pname or "shelter" in cats or "transport" in cats:
-            allocated_cost = bedding_cost_rs + total_transport_cost_rs
+            allocated_cost = (
+                bedding_cost_rs
+                + total_transport_cost_rs
+                + custom_costs_by_pool.get("shelter", 0)
+                + custom_costs_by_pool.get("transport", 0)
+            )
+        else:
+            for k, v in custom_costs_by_pool.items():
+                if k in pname or k in cats:
+                    allocated_cost += v
 
         pool_summaries.append(
             {

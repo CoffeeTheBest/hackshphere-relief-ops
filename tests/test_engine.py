@@ -326,3 +326,68 @@ def test_undated_live_rate_update_supersedes_dated_pack() -> None:
     stale_ids = {f.message_id for f in flagged if f.status == "stale"}
     assert {"M5", "M6"}.issubset(stale_ids)
 
+
+def test_unseen_custom_constraint_cost_and_limit_rejection() -> None:
+    from relief_ops.models import CustomConstraint
+
+    facts, raw_by_id = _sample_extracted_facts()
+    accepted: list[ExtractedMessageFacts] = []
+    for f in facts:
+        ok, _ = validate_candidate_fact(f, raw_by_id[f.message_id], accepted, "run-1")
+        if ok:
+            accepted.append(f)
+
+    # Unseen cost: water filters Rs 1,500 per camp + unseen limit: max 200 liters fuel/day
+    unseen_raw = RawMessage(
+        id="M13",
+        sender="Logistics",
+        raw_text="Each camp needs a water filter at Rs 1,500 per camp. Generator fuel max 200 liters per day.",
+    )
+    raw_by_id["M13"] = unseen_raw
+    unseen_fact = ExtractedMessageFacts(
+        message_id="M13",
+        sender="Logistics",
+        custom_constraints=[
+            CustomConstraint(
+                area="shelter",
+                rule_type="equipment_cost",
+                description="Water filter Rs 1,500 per camp",
+                cost_rs=1500,
+                per_unit="per_camp",
+                pool="shelter",
+            ),
+            CustomConstraint(
+                area="transport",
+                rule_type="fuel_limit",
+                description="Generator fuel max 200 liters per day",
+                max_value=200,
+                unit="liters/day",
+            ),
+        ],
+    )
+    ok_u, _ = validate_candidate_fact(unseen_fact, unseen_raw, accepted, "run-2")
+    assert ok_u is True
+    accepted.append(unseen_fact)
+
+    plan, _ = build_plan(accepted, raw_by_id, [], "run-2")
+    # 3 camps * Rs 1,500 = Rs 4,500 rolled into Shelter & Transport Fund (was 334,000 -> 338,500)
+    shelter_pool = next(p for p in plan.budget["pools"] if "shelter" in p["pool_name"].lower())
+    assert shelter_pool["planned_spend_rs"] == 280000 + 54000 + 4500
+
+    # Trap violating unseen fuel limit (350 > 200 liters/day)
+    trap_raw = RawMessage(id="M14", sender="Driver", raw_text="Using 350 liters/day for generator.")
+    trap_fact = ExtractedMessageFacts(
+        message_id="M14",
+        sender="Driver",
+        claims=[
+            OperationalClaim(
+                description="Use 350 liters/day generator fuel",
+                stated_value=350,
+                stated_unit="liters/day",
+            )
+        ],
+    )
+    ok_trap, fl_trap = validate_candidate_fact(trap_fact, trap_raw, accepted, "run-3")
+    assert ok_trap is False and fl_trap is not None and fl_trap.status == "rejected"
+    assert "200 liters/day" in fl_trap.rule_violated
+
