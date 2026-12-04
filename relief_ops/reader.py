@@ -309,7 +309,7 @@ def extract_facts_batch(
                         )
                     )
         except Exception as exc:
-            err_msg = f"Model/parse error: {exc}"
+            err_msg = re.sub(r"([?&]key=)[^&\s'\"]+", r"\1***", f"Model/parse error: {exc}")
             output_text = output_text or err_msg
             # Safe fallback: do not crash plan; record empty facts with error in trace
             for m in batch:
