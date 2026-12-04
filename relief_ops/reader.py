@@ -57,15 +57,15 @@ def resolve_provider_and_model(explicit_model: str = "") -> tuple[str, str]:
         if provider == "gemini":
             model = "gemini-2.5-flash-lite"
         elif provider == "openai":
-            model = "llama-3.1-8b-instant" if os.environ.get("GROQ_API_KEY") else "gpt-4o-mini"
+            model = "openai/gpt-oss-20b" if os.environ.get("GROQ_API_KEY") else "gpt-4o-mini"
         else:
             model = "qwen2.5:3b"
     return provider, model
 
 EXTRACTION_SYSTEM_PROMPT = """You are a precise relief-operations data extractor.
 Extract structured facts from each message (English or Roman Urdu) into JSON.
-Return a JSON object: {"messages": [<ExtractedMessageFacts>, ...]} matching the exact message_id.
-Only include fields explicitly stated in the message; omit or leave null anything not stated.
+Return a JSON object: {"messages": [<ExtractedMessageFacts>, ...]} matching the exact message_id for EVERY message in the input.
+CRITICAL: OMIT any field whose value is null, empty list [], or false default—only include keys that are explicitly stated in the message!
 
 Schema per message object:
 {
@@ -208,22 +208,32 @@ def _invoke_model(provider: str, model_name: str, user_prompt: str) -> tuple[str
             if os.environ.get("GROQ_API_KEY")
             else OPENAI_BASE_URL,
         )
-        body = {
+        body: dict[str, Any] = {
             "model": model_name,
             "messages": [
                 {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": 0,
+            "max_tokens": 4096,
             "response_format": {"type": "json_object"},
         }
+        if "gpt-oss" in model_name:
+            body["reasoning_effort"] = "low"
+        import time
         with httpx.Client(timeout=60.0) as client:
-            resp = client.post(
-                base_url,
-                headers={"Authorization": f"Bearer {api_key}"},
-                json=body,
-            )
-            resp.raise_for_status()
+            for attempt in range(3):
+                resp = client.post(
+                    base_url,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json=body,
+                )
+                if resp.status_code == 429 and attempt < 2:
+                    wait_s = min(15.0, float(resp.headers.get("retry-after", "5")))
+                    time.sleep(wait_s)
+                    continue
+                resp.raise_for_status()
+                break
             data = resp.json()
         output_text = data["choices"][0]["message"]["content"]
         usage = data.get("usage", {})
@@ -293,12 +303,33 @@ def extract_facts_batch(
                 if item is None and len(raw_items) == 1 and len(batch) == 1:
                     item = raw_items[0]
                 if item:
-                    item["message_id"] = m.id
-                    if not item.get("sender") and m.sender != "Unknown":
-                        item["sender"] = m.sender
-                    if not item.get("date_str") and m.date_str:
-                        item["date_str"] = m.date_str
-                    all_facts.append(ExtractedMessageFacts.model_validate(item))
+                    clean_item = {k: v for k, v in item.items() if v is not None}
+                    for camp in clean_item.get("camps", []) or []:
+                        if isinstance(camp, dict):
+                            for ck in list(camp.keys()):
+                                if camp[ck] is None:
+                                    del camp[ck]
+                    for fund in clean_item.get("funds", []) or []:
+                        if isinstance(fund, dict):
+                            for fk in list(fund.keys()):
+                                if fund[fk] is None:
+                                    del fund[fk]
+                    for veh in clean_item.get("vehicles", []) or []:
+                        if isinstance(veh, dict):
+                            for vk in list(veh.keys()):
+                                if veh[vk] is None:
+                                    del veh[vk]
+                    for rd in clean_item.get("roads", []) or []:
+                        if isinstance(rd, dict):
+                            for rk in list(rd.keys()):
+                                if rd[rk] is None:
+                                    del rd[rk]
+                    clean_item["message_id"] = m.id
+                    if not clean_item.get("sender") and m.sender != "Unknown":
+                        clean_item["sender"] = m.sender
+                    if not clean_item.get("date_str") and m.date_str:
+                        clean_item["date_str"] = m.date_str
+                    all_facts.append(ExtractedMessageFacts.model_validate(clean_item))
                 else:
                     all_facts.append(
                         ExtractedMessageFacts(

@@ -36,8 +36,8 @@ def process_text(
     if not new_messages:
         return state
 
-    # On initial run, batch 4 messages per call to minimize tokens; on update, 1 message per call
-    batch_size = 4 if run_type == "initial" else 1
+    # On initial run, batch 6 messages per call to avoid output truncation while keeping calls minimal; on update, 1 per call
+    batch_size = 6 if run_type == "initial" else 1
     starting_call = len(state.trace) + 1
 
     extracted, trace_calls = extract_facts_batch(
