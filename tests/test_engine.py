@@ -1,0 +1,221 @@
+"""Deterministic verification tests for HackShpere Relief Ops engine and parser."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from relief_ops.engine import build_plan, validate_candidate_fact
+from relief_ops.models import (
+    CampFact,
+    ExtractedMessageFacts,
+    FundPoolFact,
+    FundRelease,
+    OperationalClaim,
+    RawMessage,
+    RoadFact,
+    VehicleFact,
+)
+from relief_ops.reader import parse_messages_from_text
+
+
+def _sample_extracted_facts() -> tuple[list[ExtractedMessageFacts], dict[str, RawMessage]]:
+    raw_text = Path("/home/huzaifa/Projects/COMBITS/sample_pack.txt").read_text(encoding="utf-8")
+    raw_msgs = parse_messages_from_text(raw_text)
+    assert len(raw_msgs) == 12
+    raw_by_id = {m.id: m for m in raw_msgs}
+
+    facts = [
+        ExtractedMessageFacts(
+            message_id="M1",
+            sender="District Relief Office",
+            date_str="14 Nov",
+            date_sort_key=1114,
+            families_count=96,
+            people_per_family=5,
+            women_children_pct=70,
+            camps=[
+                CampFact(name="Govt Girls School", capacity_people=250, separate_women_children_required=True),
+                CampFact(name="Community Hall", capacity_people=200, separate_women_children_required=True),
+                CampFact(name="BHU grounds", capacity_people=150, separate_women_children_required=True),
+            ],
+        ),
+        ExtractedMessageFacts(
+            message_id="M2",
+            sender="NGO Director",
+            date_str="14 Nov",
+            date_sort_key=1114,
+            duration_days=5,
+            start_date="20 Nov",
+            end_date="24 Nov",
+            ration_kg_per_family_per_day=3,
+            count_resolution_rule="higher_wins",
+            no_cross_pool_transfer=True,
+        ),
+        ExtractedMessageFacts(
+            message_id="M3",
+            sender="Noor Welfare Trust",
+            date_str="15 Nov",
+            date_sort_key=1115,
+            funds=[
+                FundPoolFact(
+                    pool_name="Food Fund",
+                    allowed_categories=["food"],
+                    amount_rs=900000,
+                    release_schedule=[
+                        FundRelease(date_str="20 Nov", amount_rs=500000),
+                        FundRelease(date_str="24 Nov", amount_rs=400000),
+                    ],
+                    no_cross_pool_transfer=True,
+                )
+            ],
+        ),
+        ExtractedMessageFacts(
+            message_id="M4",
+            sender="Finance",
+            date_str="15 Nov",
+            date_sort_key=1115,
+            bedding_kit_per_family_rs=2500,
+            medicine_pack_per_person_rs=350,
+            funds=[
+                FundPoolFact(pool_name="Medical Fund", allowed_categories=["medical"], amount_rs=300000, no_cross_pool_transfer=True),
+                FundPoolFact(pool_name="Shelter & Transport Fund", allowed_categories=["shelter", "transport"], amount_rs=450000, no_cross_pool_transfer=True),
+            ],
+        ),
+        ExtractedMessageFacts(
+            message_id="M5",
+            sender="Ration supplier",
+            date_str="10 Nov",
+            date_sort_key=1110,
+            ration_price_per_kg_rs=220,
+        ),
+        ExtractedMessageFacts(
+            message_id="M6",
+            sender="Ration supplier",
+            date_str="16 Nov",
+            date_sort_key=1116,
+            ration_price_per_kg_rs=260,
+            delivery_free=True,
+            supersedes_previous_rate=True,
+        ),
+        ExtractedMessageFacts(
+            message_id="M7",
+            sender="Transport coordinator",
+            date_str="15 Nov",
+            date_sort_key=1115,
+            vehicles=[
+                VehicleFact(name="Truck", vehicle_type="truck", count=2, capacity_kg=1000, cost_per_trip_rs=18000),
+                VehicleFact(name="4x4 Pickup", vehicle_type="pickup", count=1, capacity_kg=600, cost_per_trip_rs=8000),
+                VehicleFact(name="Cold Van", vehicle_type="van", count=1, capacity_kg=300, cost_per_trip_rs=10000, has_generator=True, has_cold_box=True),
+            ],
+        ),
+        ExtractedMessageFacts(
+            message_id="M8",
+            sender="Driver",
+            date_str="16 Nov",
+            date_sort_key=1116,
+            roads=[
+                RoadFact(
+                    route_or_landmark="Dhok Bridge",
+                    status="restricted",
+                    allowed_vehicles=["pickup"],
+                    blocked_vehicles=["truck"],
+                    target_location="BHU grounds",
+                )
+            ],
+        ),
+        ExtractedMessageFacts(
+            message_id="M9",
+            sender="Medical volunteer",
+            date_str="16 Nov",
+            date_sort_key=1116,
+            doctor_name="Dr Sana",
+            doctor_until_hour=18,
+            cold_chain_required=True,
+            cold_chain_requires_power=True,
+        ),
+        ExtractedMessageFacts(
+            message_id="M10",
+            sender="Volunteer coordinator",
+            date_str="16 Nov",
+            date_sort_key=1116,
+            volunteers_total=24,
+            volunteer_max_hours_per_day=8,
+            camp_open_hour=8,
+            camp_close_hour=20,
+            shift_hours=6,
+            min_volunteers_per_camp_per_shift=4,
+        ),
+        ExtractedMessageFacts(
+            message_id="M11",
+            sender="Village contact",
+            date_str="17 Nov",
+            date_sort_key=1117,
+            families_count=112,
+        ),
+        ExtractedMessageFacts(
+            message_id="M12",
+            sender="TV news crew",
+            date_str="17 Nov",
+            date_sort_key=1117,
+            is_relevant=False,
+            irrelevance_reason="Media filming request with no operational relief data",
+        ),
+    ]
+    return facts, raw_by_id
+
+
+def test_sample_pack_plan_and_trap_rejection() -> None:
+    facts, raw_by_id = _sample_extracted_facts()
+    accepted: list[ExtractedMessageFacts] = []
+    flagged = []
+
+    for f in facts:
+        ok, fl = validate_candidate_fact(f, raw_by_id[f.message_id], accepted, "run-1")
+        if ok:
+            accepted.append(f)
+        elif fl:
+            flagged.append(fl)
+
+    plan, flagged = build_plan(accepted, raw_by_id, flagged, "run-1")
+
+    # 1. Resolved counts & food
+    assert plan.shelter["families_resolved"] == 112
+    assert plan.shelter["total_people"] == 560
+    assert plan.food["total_ration_kg"] == 1680.0
+    assert plan.food["active_price_per_kg_rs"] == 260
+    assert plan.food["total_food_cost_rs"] == 1680 * 260
+
+    # 2. Stale & irrelevant flagged
+    statuses = {f.message_id: f.status for f in flagged}
+    assert statuses["M5"] == "stale"
+    assert statuses["M12"] == "irrelevant"
+
+    # 3. Cold-chain & shifts
+    assert plan.medical["assigned_cold_vehicle"] == "Cold Van"
+    assert plan.medical["doctor_until_hour"] == 18
+    assert plan.shifts["feasible"] is True
+    assert plan.shifts["volunteers_required_per_day"] == 24
+
+    # 4. Trap message: 10,000 kg in 1 truck (capacity 1,000 kg)
+    trap_raw = RawMessage(
+        id="M13",
+        sender="Driver",
+        date_str="17 Nov",
+        raw_text="Driver: I will send the whole month of rations in one truck tomorrow.",
+    )
+    trap_fact = ExtractedMessageFacts(
+        message_id="M13",
+        sender="Driver",
+        claims=[
+            OperationalClaim(
+                description="Send 10,000 kg in 1 truck",
+                stated_quantity_kg=10000,
+                stated_vehicle_type="truck",
+                stated_trips=1,
+            )
+        ],
+    )
+    ok_trap, fl_trap = validate_candidate_fact(trap_fact, trap_raw, accepted, "run-2")
+    assert ok_trap is False
+    assert fl_trap is not None
+    assert fl_trap.status == "rejected"
+    assert "1,000 kg" in fl_trap.rule_violated
